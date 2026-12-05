@@ -4,10 +4,11 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent
-load_dotenv(BASE_DIR / ".env")
-
 VERCEL_RUNTIME = os.getenv("VERCEL", "").lower() in {"1", "true", "yes"}
 RUNTIME_DIR = Path("/tmp/phishops") if VERCEL_RUNTIME else BASE_DIR
+
+if not VERCEL_RUNTIME:
+    load_dotenv(BASE_DIR / ".env")
 
 
 class Config:
