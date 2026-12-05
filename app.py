@@ -51,6 +51,7 @@ def _run_background_ai(db_path, iid, parsed, indicators, findings):
         conn.close()
 
 def init_db():
+    Path(Config.DATABASE_PATH).parent.mkdir(parents=True, exist_ok=True)
     with db() as c:
         c.executescript((BASE / "database/schema.sql").read_text())
 
