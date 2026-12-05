@@ -30,7 +30,9 @@
   </nav>
   <main>
     {% with messages=get_flashed_messages(with_categories=true) %}
-      {% for cat, msg in messages %}<div class="flash {{ cat }}">{{ msg }}</div>{% endfor %}
+      {% if request.endpoint != 'login_page' %}
+        {% for cat, msg in messages %}<div class="flash {{ cat }}">{{ msg }}</div>{% endfor %}
+      {% endif %}
     {% endwith %}
     {% block content %}{% endblock %}
   </main>

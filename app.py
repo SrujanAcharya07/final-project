@@ -136,6 +136,7 @@ def create_app(test_config=None):
     def login_page():
         if g.current_user:
             return redirect(url_for("dashboard"))
+        login_error = False
         if request.method == "POST":
             username = request.form.get("username", "")[:128]
             password = request.form.get("password", "")
@@ -144,8 +145,9 @@ def create_app(test_config=None):
                 session.permanent = True
                 session["user"] = {"username": username}
                 return redirect(url_for("dashboard"))
+            login_error = True
             flash("Invalid username or password.", "error")
-        return render_template("login.html", auth_configured=auth_configured(app.config))
+        return render_template("login.html", auth_configured=auth_configured(app.config), login_error=login_error)
 
     @app.get("/auth/logout")
     def auth_logout():

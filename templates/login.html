@@ -1,20 +1,105 @@
 {% extends 'base.html' %}
 {% block content %}
 <section class="login-shell">
-  <div class="login-card">
+  <div class="login-bg" aria-hidden="true">
+    <div class="login-radar"><div class="login-radar-sweep"></div></div>
+    <div class="login-circuit login-circuit-one"></div>
+    <div class="login-circuit login-circuit-two"></div>
+    <div class="login-circuit login-circuit-three"></div>
+    <span class="login-particle login-particle-one"></span>
+    <span class="login-particle login-particle-two"></span>
+    <span class="login-particle login-particle-three"></span>
+    <span class="login-data-stream login-data-stream-a">0101 / AUTH / NODE_07 / SECURE</span>
+    <span class="login-data-stream login-data-stream-b">TRACE_OK / PACKET_FLOW / MONITORING</span>
+  </div>
+
+  <div class="login-hacker" aria-hidden="true">
+    <span class="login-hacker-message">BEWARE OF SPAMS</span>
+    <div class="login-hacker-hood"></div>
+    <div class="login-hacker-face"></div>
+    <div class="login-hacker-visor"></div>
+    <div class="login-hacker-body"></div>
+    <div class="login-hacker-arm login-hacker-arm-left"></div>
+    <div class="login-hacker-arm login-hacker-arm-right"></div>
+    <div class="login-hacker-laptop"></div>
+    <div class="login-hacker-hand login-hacker-hand-one"></div>
+    <div class="login-hacker-hand login-hacker-hand-two"></div>
+  </div>
+
+  <div class="login-card{% if login_error %} is-error{% endif %}">
     <span class="eyebrow">SECURE OPERATIONS</span>
     <h1>Sign in</h1>
     <p class="muted">Enter your credentials to access the incident response dashboard.</p>
     {% if not auth_configured %}
       <div class="flash error">Login is not configured in this deployment.</div>
     {% else %}
-      <form method="post" action="{{ url_for('login_page') }}" autocomplete="on">
-        <label for="username">Username<input id="username" name="username" type="text" autocomplete="username" required autofocus></label>
-        <label for="password">Password<input id="password" name="password" type="password" autocomplete="current-password" required></label>
-        <button class="button login-button" type="submit">Sign in</button>
+      <form method="post" action="{{ url_for('login_page') }}" autocomplete="on" id="login-form">
+        <label for="username">Username<div class="auth-field-wrap"><input id="username" name="username" type="text" autocomplete="username" required autofocus><button class="auth-visibility-toggle" id="username-toggle" type="button" aria-label="Hide username" title="Hide username">◌</button></div></label>
+        <label for="password">Password<div class="auth-field-wrap"><input id="password" name="password" type="password" autocomplete="current-password" required><button class="auth-visibility-toggle" id="password-toggle" type="button" aria-label="Show password" title="Show password">◉</button></div></label>
+        {% if login_error %}<div class="login-status error" role="alert"><span aria-hidden="true">!</span>Invalid username or password.</div>{% endif %}
+        <button class="button login-button{% if login_error %} retry-button{% endif %}" id="login-submit" type="submit"{% if login_error %} data-retry="true"{% endif %}>{% if login_error %}Try again{% else %}Sign in{% endif %}</button>
       </form>
     {% endif %}
     <p class="login-note">Authorized defensive analysis only.</p>
   </div>
 </section>
+<script>
+  (() => {
+    const form = document.getElementById('login-form');
+    const submit = document.getElementById('login-submit');
+    const username = document.getElementById('username');
+    const password = document.getElementById('password');
+    const usernameToggle = document.getElementById('username-toggle');
+    const passwordToggle = document.getElementById('password-toggle');
+    if (!form || !submit || !username || !password) return;
+
+    let usernameAdvanced = false;
+    const retryMode = () => submit.dataset.retry === 'true';
+    const setVisibility = (input, toggle, visible, visibleLabel, hiddenLabel) => {
+      input.type = visible ? 'text' : 'password';
+      toggle.textContent = visible ? '◌' : '◉';
+      toggle.setAttribute('aria-label', visible ? hiddenLabel : visibleLabel);
+      toggle.setAttribute('title', visible ? hiddenLabel : visibleLabel);
+    };
+
+    username.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        usernameAdvanced = true;
+        password.focus();
+      }
+    });
+    usernameToggle.addEventListener('click', () => setVisibility(usernameToggle.previousElementSibling, usernameToggle, username.type !== 'text', 'Show username', 'Hide username'));
+    passwordToggle.addEventListener('click', () => setVisibility(password, passwordToggle, password.type !== 'text', 'Show password', 'Hide password'));
+
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (usernameAdvanced) {
+        usernameAdvanced = false;
+        password.focus();
+        return;
+      }
+      if (document.activeElement === username) {
+        password.focus();
+        return;
+      }
+      if (retryMode()) {
+        username.value = '';
+        password.value = '';
+        setVisibility(username, usernameToggle, true, 'Show username', 'Hide username');
+        setVisibility(password, passwordToggle, false, 'Show password', 'Hide password');
+        submit.className = 'button login-button';
+        submit.dataset.retry = 'false';
+        submit.disabled = false;
+        submit.textContent = 'Sign in';
+        username.focus();
+        return;
+      }
+      submit.disabled = true;
+      submit.classList.add('is-loading');
+      submit.textContent = 'AUTHENTICATING...';
+      form.submit();
+    });
+  })();
+</script>
 {% endblock %}
