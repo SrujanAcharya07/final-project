@@ -6,11 +6,14 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 
+VERCEL_RUNTIME = os.getenv("VERCEL", "").lower() in {"1", "true", "yes"}
+RUNTIME_DIR = Path("/tmp/phishops") if VERCEL_RUNTIME else BASE_DIR
+
 
 class Config:
     SECRET_KEY = os.getenv("SECRET_KEY", "dev-only-change-me")
-    DATABASE_PATH = os.getenv("DATABASE_PATH", str(BASE_DIR / "database" / "app.db"))
-    UPLOAD_FOLDER = os.getenv("UPLOAD_FOLDER", str(BASE_DIR / "uploads"))
+    DATABASE_PATH = os.getenv("DATABASE_PATH", str(RUNTIME_DIR / "database" / "app.db"))
+    UPLOAD_FOLDER = os.getenv("UPLOAD_FOLDER", str(RUNTIME_DIR / "uploads"))
     MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", "5242880"))
     SUPPORTED_ATTACHMENT_EXTENSIONS = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".txt", ".zip", ".png", ".jpg", ".jpeg"}
     HOST = os.getenv("HOST", "127.0.0.1")
