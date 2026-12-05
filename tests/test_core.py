@@ -1,0 +1,97 @@
+import sys
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app import create_app
+from config import Config
+from services.email_parser import parse_email_input
+from services.indicator_extractor import extract_indicators
+from services.llm_analyzer import OllamaAssessment, _analysis_input, _validate_payload, analyze_with_llm
+from services.risk_scorer import score_risk
+from services.rule_engine import run_rules
+from services.url_defanger import defang_url
+
+EMAIL = b"From: CFO <cfo@example.com>\nTo: user@example.net\nSubject: Urgent verification\n\nClick https://evil.example/login immediately to verify your password."
+TEST_AUTH = {"ADMIN_USERNAME": "SRUJAN", "ADMIN_PASSWORD": "test-password", "SESSION_COOKIE_SECURE": False}
+
+
+def make_authenticated_client(app):
+    client = app.test_client()
+    client.post("/auth/login", data={"username": "SRUJAN", "password": "test-password"})
+    return client
+
+
+def test_parser_and_indicators():
+    parsed = parse_email_input(EMAIL)
+    indicators = extract_indicators(parsed)
+    assert parsed["subject"] == "Urgent verification"
+    assert "evil.example" in indicators["domains"]
+
+
+def test_defang_and_score():
+    assert defang_url("https://example.com/login") == "hxxps://example[.]com/login"
+    assert score_risk([{"title": "x", "severity": 3}], None)["level"] == "Low"
+    assert score_risk([{"title": "x", "severity": 2}, {"title": "y", "severity": 2}], None)["level"] == "Medium"
+
+
+def test_phrase_categories_are_scored_independently():
+    parsed = parse_email_input(b"From: security@example.com\nTo: user@example.net\nSubject: Urgent payment\n\nAct immediately. Verify your account password and send a wire transfer.")
+    indicators = extract_indicators(parsed)
+    findings = run_rules(parsed, indicators)
+    codes = {item["code"] for item in findings}
+    assert {"urgency_language", "credential_request", "payment_request"}.issubset(codes)
+    result = score_risk(findings)
+    assert result["score"] > 15
+    assert result["level"] in {"Medium", "High", "Critical"}
+
+
+def test_structured_assessment_validation():
+    result = _validate_payload({"summary": "Suspicious request", "risk_assessment": "Review", "techniques": ["urgency"]})
+    assert isinstance(result, OllamaAssessment)
+    with pytest.raises(ValidationError):
+        _validate_payload({"summary": "Missing risk field"})
+
+
+def test_llm_unavailable_is_safe(monkeypatch):
+    monkeypatch.setattr(Config, "OLLAMA_MODEL", "")
+    result = analyze_with_llm({}, {}, [])
+    assert result["status"] == "unavailable"
+    assert result["advisory"] is True
+
+
+def test_login_gate_keeps_public_endpoints_available(tmp_path):
+    app = create_app({"TESTING": True, "DATABASE_PATH": str(tmp_path / "t.db"), "UPLOAD_FOLDER": str(tmp_path / "u"), **TEST_AUTH})
+    client = app.test_client()
+    assert client.get("/").status_code == 302
+    assert client.get("/").headers["Location"].endswith("/auth/login")
+    assert client.get("/auth/login").status_code == 200
+    assert client.get("/health").status_code == 200
+    assert client.get("/api/investigations").status_code == 401
+
+
+def test_route_persistence(tmp_path, monkeypatch):
+    monkeypatch.setattr(Config, "OLLAMA_MODEL", "")
+    app = create_app({"TESTING": True, "DATABASE_PATH": str(tmp_path / "t.db"), "UPLOAD_FOLDER": str(tmp_path / "u"), **TEST_AUTH})
+    client = make_authenticated_client(app)
+    response = client.post("/api/investigations", json={"title": "test", "content": EMAIL.decode()})
+    assert response.status_code == 201
+    iid = response.get_json()["id"]
+    assert client.get(f"/api/investigations/{iid}").status_code == 200
+    assert client.get(f"/api/investigations/{iid}/report").status_code == 200
+
+
+def test_invalid_input(tmp_path):
+    app = create_app({"TESTING": True, "DATABASE_PATH": str(tmp_path / "t.db"), "UPLOAD_FOLDER": str(tmp_path / "u"), **TEST_AUTH})
+    assert make_authenticated_client(app).post("/api/investigations", json={}).status_code == 400
+
+
+def test_analysis_input_compacts_long_tracking_urls():
+    huge_url = "https://clicks.example.org/f/a/" + ("x" * 400)
+    parsed = {"subject": "Newsletter", "from": "news@example.org", "body": "\n\n\n".join([huge_url] * 20)}
+    indicators = {"urls": [huge_url] * 40, "domains": ["clicks.example.org"], "ips": [], "suspicious_phrases": [], "attachments": [], "sender_domain": "example.org"}
+    payload = _analysis_input(parsed, indicators, [])
+    assert len(payload) < 4500

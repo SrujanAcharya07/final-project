@@ -1,0 +1,807 @@
+{% extends 'base.html' %}
+{% block content %}
+{% set tier = (i.risk_level or 'Low')|lower %}
+{% set score = i.risk_score|default(0)|int %}
+{% set findings = i.findings or [] %}
+{% set active_findings = findings|selectattr('severity', 'gt', 0)|list %}
+{% set indicators = i.indicators or {} %}
+{% set urls = indicators.get('urls') or [] %}
+{% set domains = indicators.get('domains') or [] %}
+{% set ips = indicators.get('ips') or [] %}
+{% set phrases = indicators.get('suspicious_phrases') or [] %}
+{% set attachments = indicators.get('attachments') or [] %}
+{% set total_iocs = (urls|length) + (domains|length) + (ips|length) + (phrases|length) + (attachments|length) %}
+{% set ai = i.ai or {} %}
+{% set ai_status = ai.get('status', 'unavailable') %}
+{% set ai_engine = ai.get('engine') or ai.get('provider', 'local') %}
+{% set ai_techniques = ai.get('techniques') or [] %}
+{% set ai_actions = ai.get('recommended_actions') or [] %}
+{% set ai_alts = ai.get('legitimate_explanations') or [] %}
+{% set ai_uncertainty = ai.get('uncertainty') or [] %}
+{% set ai_evidence = ai.get('evidence') or [] %}
+{% set parsed = i.parsed or {} %}
+{% set headers = parsed.get('headers') or {} %}
+{% set audit_events = i.audit_events or [] %}
+{% set sender_str = i.sender or 'Unknown Sender' %}
+{% set sender_words = sender_str.split() %}
+{% set initials = ((sender_words[0][0] if sender_words|length > 0 and sender_words[0] else 'S') ~ (sender_words[1][0] if sender_words|length > 1 and sender_words[1] else ''))|upper %}
+{% set to_list = parsed.get('to') or [] %}
+{% set weights = {0: 0, 1: 5, 2: 15, 3: 25, 4: 45} %}
+{% set dial_circ = 527.79 %}
+{% set pod_circ = 326.73 %}
+
+<div class="results-shell tier-{{ tier }}" id="results-shell">
+  <header>
+    <div>
+      <a class="breadcrumb-link" href="{{ url_for('dashboard') }}">&larr; Back to cockpit</a>
+      <div><span class="eyebrow">INVESTIGATION #{{ i.id }}</span></div>
+      <h1>{{ i.title }}</h1>
+      <p class="muted">{{ i.created_at[:19] }} &middot; {{ i.status }}{% if i.analyst_decision %} &middot; Decision: {{ i.analyst_decision }}{% endif %}</p>
+    </div>
+    <div class="header-actions">
+      <a class="button" href="{{ url_for('report', iid=i.id) }}?download=1">Download report</a>
+    </div>
+  </header>
+
+  <!-- 1. CIRCULAR TELEMETRY HUB -->
+  <section class="circular-hub" aria-label="Circular risk telemetry hub">
+    <div class="risk-dial-cluster">
+      <div class="risk-dial" id="main-risk-dial" role="button" tabindex="0" aria-label="Preliminary risk score {{ score }} out of 100, tier {{ i.risk_level }}" data-score="{{ score }}">
+        <svg viewBox="0 0 200 200" aria-hidden="true">
+          <circle class="dial-orbit" cx="100" cy="100" r="95"></circle>
+          <circle class="dial-track" cx="100" cy="100" r="84"></circle>
+          <circle class="dial-progress" id="dial-progress-arc" cx="100" cy="100" r="84" stroke-dasharray="{{ dial_circ }}" stroke-dashoffset="{{ dial_circ }}"></circle>
+        </svg>
+        <div class="risk-dial-inner">
+          <span class="dial-eyebrow">Preliminary Risk</span>
+          <strong class="dial-score" id="dial-score-num">{{ score }}</strong>
+          <span class="dial-max">/ 100</span>
+          <span class="dial-tier">{{ i.risk_level }}</span>
+        </div>
+      </div>
+      <div class="dial-caption" id="dial-rationale">
+        {{ active_findings|length }} scoring signal{{ '' if active_findings|length == 1 else 's' }} &middot; Decision support only
+      </div>
+    </div>
+
+    <div class="hub-right">
+      <div class="hub-summary-bar">
+        <p>Select any circular node to jump to or isolate its interactive analysis ring.</p>
+        <div class="pill-bar">
+          <button type="button" class="pill-btn is-active" id="mode-all-btn">All Stages</button>
+          <button type="button" class="pill-btn" id="mode-focus-btn">Focus Selected</button>
+        </div>
+      </div>
+
+      <div class="orbit-nav" role="tablist" aria-label="Result sections">
+        <button type="button" class="orbit-pod is-active" data-pod="findings" data-target="findings-stage" aria-selected="true">
+          <svg viewBox="0 0 120 120" aria-hidden="true">
+            <circle class="pod-track" cx="60" cy="60" r="52"></circle>
+            <circle class="pod-arc" cx="60" cy="60" r="52" stroke-dasharray="{{ pod_circ }}" stroke-dashoffset="{{ (pod_circ * (1 - ([active_findings|length / 6, 1]|min)))|round(2) }}"></circle>
+          </svg>
+          <span class="orbit-pod-num">{{ findings|length }}</span>
+          <span class="orbit-pod-label">Rule Signals</span>
+          <span class="orbit-pod-sub">{{ active_findings|length }} weighted</span>
+        </button>
+
+        <button type="button" class="orbit-pod" data-pod="indicators" data-target="indicators-stage" aria-selected="false">
+          <svg viewBox="0 0 120 120" aria-hidden="true">
+            <circle class="pod-track" cx="60" cy="60" r="52"></circle>
+            <circle class="pod-arc" cx="60" cy="60" r="52" stroke-dasharray="{{ pod_circ }}" stroke-dashoffset="{{ (pod_circ * (1 - ([total_iocs / 8, 1]|min)))|round(2) }}"></circle>
+          </svg>
+          <span class="orbit-pod-num">{{ total_iocs }}</span>
+          <span class="orbit-pod-label">Indicators</span>
+          <span class="orbit-pod-sub">{{ urls|length }} URL &middot; {{ ips|length }} IP</span>
+        </button>
+
+        <button type="button" class="orbit-pod" data-pod="ai" data-target="ai-stage" aria-selected="false">
+          <svg viewBox="0 0 120 120" aria-hidden="true">
+            <circle class="pod-track" cx="60" cy="60" r="52"></circle>
+            <circle class="pod-arc" id="ai-pod-arc" cx="60" cy="60" r="52" stroke-dasharray="{{ pod_circ }}" stroke-dashoffset="{{ 0 if ai_status == 'available' else (110 if ai_status == 'pending' else 210) }}"></circle>
+          </svg>
+          <span class="orbit-pod-num text-sm" id="ai-pod-status">{{ 'Online' if ai_status == 'available' else ('Analyzing' if ai_status == 'pending' else ai_status) }}</span>
+          <span class="orbit-pod-label">AI Advisory</span>
+          <span class="orbit-pod-sub" id="ai-pod-sub">{% if ai_status == 'pending' %}Running local LLM...{% else %}{{ ai_techniques|length }} technique{{ '' if ai_techniques|length == 1 else 's' }}{% endif %}</span>
+        </button>
+
+        <button type="button" class="orbit-pod" data-pod="evidence" data-target="evidence-stage" aria-selected="false">
+          <svg viewBox="0 0 120 120" aria-hidden="true">
+            <circle class="pod-track" cx="60" cy="60" r="52"></circle>
+            <circle class="pod-arc" cx="60" cy="60" r="52" stroke-dasharray="{{ pod_circ }}" stroke-dashoffset="{{ (pod_circ * (1 - ([audit_events|length / 5, 1]|min)))|round(2) }}"></circle>
+          </svg>
+          <span class="orbit-pod-num">{{ audit_events|length }}</span>
+          <span class="orbit-pod-label">Evidence</span>
+          <span class="orbit-pod-sub">{{ headers|length }} header{{ '' if headers|length == 1 else 's' }}</span>
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. INTERACTIVE CIRCULAR RULE FINDINGS -->
+  <section class="stage-panel" id="findings-stage" data-stage="findings">
+    <div class="stage-header">
+      <div>
+        <span class="eyebrow">TRANSPARENT RULE ENGINE</span>
+        <h2>Interactive signal nodes</h2>
+      </div>
+      <div class="pill-bar" role="group" aria-label="Filter rule findings by severity">
+        <button type="button" class="pill-btn is-active" data-sev-filter="all">All ({{ findings|length }})</button>
+        <button type="button" class="pill-btn" data-sev-filter="high">High / Critical</button>
+        <button type="button" class="pill-btn" data-sev-filter="medium">Medium</button>
+        <button type="button" class="pill-btn" data-sev-filter="low">Low / Info</button>
+      </div>
+    </div>
+
+    {% if findings %}
+      <div class="findings-orbit-layout">
+        <div class="orb-grid" id="finding-orbs">
+          {% for f in findings %}
+            {% set sev = f.get('severity', 0)|int %}
+            {% set pts = weights.get(sev, 0) %}
+            {% set sev_pct = {0: 14, 1: 28, 2: 52, 3: 78, 4: 100}.get(sev, 14) %}
+            {% set sev_bucket = 'high' if sev >= 3 else ('medium' if sev == 2 else 'low') %}
+            {% set ev = f.get('evidence') %}
+            {% set ev_count = (ev|length) if (ev is iterable and ev is not string) else 1 %}
+            <button
+              type="button"
+              class="finding-orb{% if loop.first %} is-selected{% endif %}"
+              data-finding-idx="{{ loop.index0 }}"
+              data-sev="{{ sev }}"
+              data-sev-bucket="{{ sev_bucket }}"
+              aria-pressed="{{ 'true' if loop.first else 'false' }}"
+            >
+              <svg viewBox="0 0 120 120" aria-hidden="true">
+                <circle class="orb-track" cx="60" cy="60" r="52"></circle>
+                <circle class="orb-ring" cx="60" cy="60" r="52" stroke-dasharray="{{ pod_circ }}" stroke-dashoffset="{{ (pod_circ * (1 - (sev_pct / 100)))|round(2) }}"></circle>
+              </svg>
+              <span class="finding-orb-badge">{% if pts > 0 %}+{{ pts }} pts{% else %}Info{% endif %}</span>
+              <span class="finding-orb-title">{{ f.get('title', 'Rule signal') }}</span>
+              <span class="finding-orb-count">{{ ev_count }} match{{ '' if ev_count == 1 else 'es' }}</span>
+            </button>
+          {% endfor %}
+        </div>
+
+        <aside class="inspector-card" aria-live="polite" aria-label="Selected signal inspector">
+          <span class="eyebrow">SIGNAL INSPECTOR</span>
+          {% for f in findings %}
+            {% set sev = f.get('severity', 0)|int %}
+            {% set pts = weights.get(sev, 0) %}
+            <div class="inspector-pane" data-inspector-idx="{{ loop.index0 }}" {% if not loop.first %}hidden{% endif %}>
+              <div class="inspector-top">
+                <span class="inspector-code">{{ f.get('code', 'rule_match') }}</span>
+                <span class="chip{% if sev >= 3 %} off{% elif sev == 1 %} ok{% endif %}">
+                  Severity {{ sev }} &middot; {% if pts > 0 %}+{{ pts }} risk pts{% else %}Informational (0 pts){% endif %}
+                </span>
+              </div>
+              <h3>{{ f.get('title', 'Rule signal') }}</h3>
+              <p class="muted">Observed evidence tokens extracted from untrusted email content:</p>
+              <div class="evidence-chips">
+                {% set ev = f.get('evidence') %}
+                {% if ev is iterable and ev is not string %}
+                  {% for item in ev %}
+                    {% if item is mapping %}
+                      <span class="evidence-chip">{{ item.get('filename', 'unnamed') }} ({{ item.get('content_type', 'unknown') }})</span>
+                    {% else %}
+                      <span class="evidence-chip">{{ item }}</span>
+                    {% endif %}
+                  {% else %}
+                    <span class="evidence-chip">No detail recorded</span>
+                  {% endfor %}
+                {% else %}
+                  <span class="evidence-chip">{{ ev or 'No detail recorded' }}</span>
+                {% endif %}
+              </div>
+            </div>
+          {% endfor %}
+          <p class="muted" id="finding-empty-filter" hidden>No findings match this severity filter.</p>
+        </aside>
+      </div>
+    {% else %}
+      <p class="muted">No rule findings triggered for this message.</p>
+    {% endif %}
+  </section>
+
+  <!-- 3. INTERACTIVE CIRCULAR AI ADVISORY -->
+  <section class="stage-panel" id="ai-stage" data-stage="ai">
+    <div class="stage-header">
+      <div>
+        <span class="eyebrow">STRUCTURED LLM TRIAGE</span>
+        <h2>AI advisory core</h2>
+      </div>
+      <span class="chip {{ 'ok' if ai_status == 'available' else 'off' }}" id="ai-stage-chip">{{ ai_engine }} &middot; {{ ai_status }}</span>
+    </div>
+
+    <div class="ai-orbit-layout">
+      <div class="ai-core-dial{% if ai_status != 'available' %} is-fallback{% endif %}" id="ai-core-dial" data-ai-status="{{ ai_status }}">
+        <svg viewBox="0 0 120 120" aria-hidden="true">
+          <circle class="ai-orbit-ring" cx="60" cy="60" r="56"></circle>
+          <circle class="ai-inner-ring" cx="60" cy="60" r="48"></circle>
+        </svg>
+        <div class="ai-core-inner">
+          <span class="eyebrow">Advisory</span>
+          <strong id="ai-core-status">{{ ai_status }}</strong>
+          <span id="ai-core-engine">{{ ai_engine }}</span>
+        </div>
+      </div>
+
+      <div class="ai-panel-content">
+        <div class="pill-bar" role="tablist" aria-label="AI advisory details">
+          <button type="button" class="pill-btn is-active" data-ai-tab="summary" aria-selected="true">Summary</button>
+          <button type="button" class="pill-btn" data-ai-tab="techniques" id="ai-tab-tech-btn" aria-selected="false">Techniques ({{ ai_techniques|length }})</button>
+          <button type="button" class="pill-btn" data-ai-tab="actions" id="ai-tab-act-btn" aria-selected="false">Actions ({{ ai_actions|length }})</button>
+          <button type="button" class="pill-btn" data-ai-tab="alternatives" id="ai-tab-alt-btn" aria-selected="false">Alternatives ({{ ai_alts|length }})</button>
+          <button type="button" class="pill-btn" data-ai-tab="uncertainty" id="ai-tab-unc-btn" aria-selected="false">Uncertainty ({{ ai_uncertainty|length }})</button>
+        </div>
+
+        <div class="ai-tab-body">
+          <div class="ai-tab-pane" data-ai-pane="summary" id="ai-pane-summary">
+            <p>{{ ai.get('summary', 'AI advisory unavailable; rule-based findings remain active.') }}</p>
+            {% if ai.get('risk_assessment') %}
+              <p class="ai-assessment-note"><strong>Risk assessment:</strong> {{ ai.get('risk_assessment') }}</p>
+            {% endif %}
+            {% if ai_evidence %}
+              <div class="evidence-chips">
+                {% for item in ai_evidence %}
+                  <span class="evidence-chip">{{ item }}</span>
+                {% endfor %}
+              </div>
+            {% endif %}
+          </div>
+
+          <div class="ai-tab-pane" data-ai-pane="techniques" id="ai-pane-techniques" hidden>
+            {% if ai_techniques %}
+              <ul class="ai-list">{% for item in ai_techniques %}<li>{{ item }}</li>{% endfor %}</ul>
+            {% else %}
+              <p class="muted">No specific social engineering techniques listed.</p>
+            {% endif %}
+          </div>
+
+          <div class="ai-tab-pane" data-ai-pane="actions" id="ai-pane-actions" hidden>
+            {% if ai_actions %}
+              <ul class="ai-list">{% for item in ai_actions %}<li>{{ item }}</li>{% endfor %}</ul>
+            {% else %}
+              <p class="muted">No automated recommendations returned; follow standard analyst playbook.</p>
+            {% endif %}
+          </div>
+
+          <div class="ai-tab-pane" data-ai-pane="alternatives" id="ai-pane-alternatives" hidden>
+            {% if ai_alts %}
+              <ul class="ai-list">{% for item in ai_alts %}<li>{{ item }}</li>{% endfor %}</ul>
+            {% else %}
+              <p class="muted">No benign explanations recorded.</p>
+            {% endif %}
+          </div>
+
+          <div class="ai-tab-pane" data-ai-pane="uncertainty" id="ai-pane-uncertainty" hidden>
+            {% if ai_uncertainty %}
+              <ul class="ai-list">{% for item in ai_uncertainty %}<li>{{ item }}</li>{% endfor %}</ul>
+            {% else %}
+              <p class="muted">No additional uncertainty notes reported.</p>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. DEFANGED INDICATORS WHEEL & EVIDENCE -->
+  <div class="two">
+    <section class="stage-panel" id="indicators-stage" data-stage="indicators">
+      <div class="stage-header">
+        <div>
+          <span class="eyebrow">DEFANGED ARTIFACTS</span>
+          <h2>Indicator wheel</h2>
+        </div>
+        <span class="chip">Never clicked or resolved</span>
+      </div>
+
+      <div class="ioc-wheel" role="group" aria-label="Filter indicators by type">
+        <button type="button" class="ioc-orb is-active" data-ioc-filter="all">
+          <strong>{{ total_iocs }}</strong>
+          <span>All</span>
+        </button>
+        <button type="button" class="ioc-orb" data-ioc-filter="url">
+          <strong>{{ urls|length }}</strong>
+          <span>URLs</span>
+        </button>
+        <button type="button" class="ioc-orb" data-ioc-filter="domain">
+          <strong>{{ domains|length }}</strong>
+          <span>Domains</span>
+        </button>
+        <button type="button" class="ioc-orb" data-ioc-filter="ip">
+          <strong>{{ ips|length }}</strong>
+          <span>IPs</span>
+        </button>
+        <button type="button" class="ioc-orb" data-ioc-filter="phrase">
+          <strong>{{ phrases|length }}</strong>
+          <span>Phrases</span>
+        </button>
+      </div>
+
+      <div class="ioc-list" id="ioc-list">
+        {% for u in urls %}
+          {% set defanged_u = u|defang %}
+          <div class="ioc-row" data-ioc-kind="url">
+            <div class="ioc-row-left">
+              <span class="ioc-kind">URL</span>
+              <code class="ioc-value">{{ defanged_u }}</code>
+            </div>
+            <button type="button" class="copy-btn" data-copy-text="{{ defanged_u }}">Copy</button>
+          </div>
+        {% endfor %}
+        {% for d in domains %}
+          {% set defanged_d = d|defang %}
+          <div class="ioc-row" data-ioc-kind="domain">
+            <div class="ioc-row-left">
+              <span class="ioc-kind">Domain</span>
+              <code class="ioc-value">{{ defanged_d }}</code>
+            </div>
+            <button type="button" class="copy-btn" data-copy-text="{{ defanged_d }}">Copy</button>
+          </div>
+        {% endfor %}
+        {% for ip in ips %}
+          {% set defanged_ip = ip|defang %}
+          <div class="ioc-row" data-ioc-kind="ip">
+            <div class="ioc-row-left">
+              <span class="ioc-kind">IP</span>
+              <code class="ioc-value">{{ defanged_ip }}</code>
+            </div>
+            <button type="button" class="copy-btn" data-copy-text="{{ defanged_ip }}">Copy</button>
+          </div>
+        {% endfor %}
+        {% for p in phrases %}
+          <div class="ioc-row" data-ioc-kind="phrase">
+            <div class="ioc-row-left">
+              <span class="ioc-kind">Phrase</span>
+              <code class="ioc-value">{{ p }}</code>
+            </div>
+            <button type="button" class="copy-btn" data-copy-text="{{ p }}">Copy</button>
+          </div>
+        {% endfor %}
+        {% for att in attachments %}
+          <div class="ioc-row" data-ioc-kind="attachment">
+            <div class="ioc-row-left">
+              <span class="ioc-kind">File</span>
+              <code class="ioc-value">{{ att.get('filename', 'unnamed') }} ({{ att.get('content_type', 'unknown') }})</code>
+            </div>
+          </div>
+        {% endfor %}
+      </div>
+      {% if total_iocs == 0 %}
+        <p class="muted">No URLs, domains, IPs, phrases, or attachments extracted.</p>
+      {% else %}
+        <p class="muted" id="ioc-empty-filter" hidden>No indicators in this category.</p>
+      {% endif %}
+    </section>
+
+    <section class="stage-panel" id="evidence-stage" data-stage="evidence">
+      <div class="stage-header">
+        <div>
+          <span class="eyebrow">MESSAGE ENVELOPE &amp; LOGS</span>
+          <h2>Evidence &amp; audit trail</h2>
+        </div>
+        <div class="pill-bar" role="tablist" aria-label="Evidence panes">
+          <button type="button" class="pill-btn is-active" data-ev-tab="overview">Envelope</button>
+          <button type="button" class="pill-btn" data-ev-tab="body">Body</button>
+          <button type="button" class="pill-btn" data-ev-tab="audit">Audit ({{ audit_events|length }})</button>
+        </div>
+      </div>
+
+      <div class="evidence-pane" data-ev-pane="overview">
+        <div class="sender-badge-row">
+          <div class="sender-avatar" aria-hidden="true">{{ initials }}</div>
+          <div>
+            <strong>{{ i.subject or '(No subject)' }}</strong>
+            <p class="muted">{{ sender_str }}</p>
+          </div>
+        </div>
+        <dl class="meta-list">
+          <div><dt>To</dt><dd>{{ to_list|join(', ') if to_list else (i.recipients or 'None') }}</dd></div>
+          <div><dt>Date</dt><dd>{{ parsed.get('date') or i.created_at[:19] }}</dd></div>
+          <div><dt>Sender domain</dt><dd><code>{{ (indicators.get('sender_domain') or 'N/A')|defang }}</code></dd></div>
+          {% if i.file_scan %}
+            <div><dt>Static scan</dt><dd>{{ i.file_scan.get('status', 'N/A') }} &mdash; {{ i.file_scan.get('detail', '') }}</dd></div>
+          {% endif %}
+        </dl>
+      </div>
+
+      <div class="evidence-pane" data-ev-pane="body" hidden>
+        <p class="muted">Parsed plain-text content (rendered strictly as inert text):</p>
+        <pre class="raw-box">{{ parsed.get('body') or i.raw_email or '(Empty message body)' }}</pre>
+      </div>
+
+      <div class="evidence-pane" data-ev-pane="audit" hidden>
+        {% if audit_events %}
+          <div class="audit-timeline">
+            {% for ev in audit_events %}
+              <div class="audit-node">
+                <span class="audit-dot" aria-hidden="true"></span>
+                <div>
+                  <strong>{{ ev.event_type }}</strong>
+                  <div class="muted">{{ ev.created_at[:19] }} &middot; <code>{{ ev.detail_json }}</code></div>
+                </div>
+              </div>
+            {% endfor %}
+          </div>
+        {% else %}
+          <p class="muted">No audit events recorded.</p>
+        {% endif %}
+      </div>
+    </section>
+  </div>
+
+  <!-- 5. CIRCULAR ANALYST DECISION HUB -->
+  <section class="stage-panel" id="decision-stage">
+    <div class="stage-header">
+      <div>
+        <span class="eyebrow">ANALYST TRIAGE ACTION</span>
+        <h2>Record decision</h2>
+      </div>
+      <span class="chip" id="current-decision-chip">Current: {{ i.analyst_decision or 'undecided' }}</span>
+    </div>
+
+    <form id="decision-form">
+      <input type="hidden" name="decision" id="decision-input" value="{{ i.analyst_decision or 'undecided' }}">
+      <div class="decision-orbs" role="radiogroup" aria-label="Analyst decision">
+        {% for choice, label in [('undecided', 'Undecided'), ('escalate', 'Escalate'), ('monitor', 'Monitor'), ('close', 'Close')] %}
+          {% set current_choice = i.analyst_decision or 'undecided' %}
+          <button
+            type="button"
+            class="decision-orb{% if current_choice == choice %} is-selected{% endif %}"
+            data-choice="{{ choice }}"
+            role="radio"
+            aria-checked="{{ 'true' if current_choice == choice else 'false' }}"
+          >
+            <span class="decision-orb-dot" aria-hidden="true"></span>
+            <span>{{ label }}</span>
+          </button>
+        {% endfor %}
+      </div>
+      <div class="decision-controls">
+        <input name="notes" id="decision-notes" value="{{ i.analyst_notes or '' }}" maxlength="2000" placeholder="Analyst notes (optional)">
+        <button class="button" type="submit" id="decision-save-btn">Save decision</button>
+      </div>
+      <div class="decision-feedback" id="decision-feedback" role="status" aria-live="polite"></div>
+    </form>
+  </section>
+</div>
+
+<script>
+(() => {
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const dial = document.getElementById('main-risk-dial');
+  const arc = document.getElementById('dial-progress-arc');
+  const scoreEl = document.getElementById('dial-score-num');
+  if (dial && arc && scoreEl) {
+    const targetScore = Math.max(0, Math.min(100, Number(dial.dataset.score || 0)));
+    const circumference = 527.79;
+    const targetOffset = circumference * (1 - targetScore / 100);
+    if (reducedMotion) {
+      arc.style.strokeDashoffset = targetOffset.toFixed(2);
+    } else {
+      requestAnimationFrame(() => {
+        arc.style.strokeDashoffset = targetOffset.toFixed(2);
+      });
+      const start = performance.now();
+      const duration = 700;
+      const tick = (now) => {
+        const progress = Math.min(1, (now - start) / duration);
+        scoreEl.textContent = String(Math.round(targetScore * progress));
+        if (progress < 1) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    }
+    dial.addEventListener('click', () => {
+      document.getElementById('findings-stage')?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
+    });
+    dial.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        dial.click();
+      }
+    });
+  }
+
+  // Orbit navigation & All Stages vs Focus Selected mode
+  const orbitPods = document.querySelectorAll('.orbit-pod[data-pod]');
+  const stages = document.querySelectorAll('.stage-panel[data-stage]');
+  const modeAllBtn = document.getElementById('mode-all-btn');
+  const modeFocusBtn = document.getElementById('mode-focus-btn');
+  let focusMode = false;
+  let activePod = 'findings';
+
+  const applyStageVisibility = () => {
+    stages.forEach((stage) => {
+      stage.hidden = focusMode && stage.dataset.stage !== activePod;
+    });
+    modeAllBtn?.classList.toggle('is-active', !focusMode);
+    modeFocusBtn?.classList.toggle('is-active', focusMode);
+  };
+
+  orbitPods.forEach((pod) => {
+    pod.addEventListener('click', () => {
+      activePod = pod.dataset.pod;
+      orbitPods.forEach((p) => {
+        const active = p === pod;
+        p.classList.toggle('is-active', active);
+        p.setAttribute('aria-selected', String(active));
+      });
+      applyStageVisibility();
+      const targetEl = document.getElementById(pod.dataset.target);
+      targetEl?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'nearest' });
+    });
+  });
+
+  modeAllBtn?.addEventListener('click', () => {
+    focusMode = false;
+    applyStageVisibility();
+  });
+  modeFocusBtn?.addEventListener('click', () => {
+    focusMode = true;
+    applyStageVisibility();
+  });
+
+  // Circular rule finding selection & severity filtering
+  const findingOrbs = document.querySelectorAll('.finding-orb[data-finding-idx]');
+  const inspectorPanes = document.querySelectorAll('.inspector-pane[data-inspector-idx]');
+  const sevFilters = document.querySelectorAll('[data-sev-filter]');
+  const findingEmpty = document.getElementById('finding-empty-filter');
+
+  const selectFinding = (idx) => {
+    findingOrbs.forEach((orb) => {
+      const selected = orb.dataset.findingIdx === String(idx);
+      orb.classList.toggle('is-selected', selected);
+      orb.setAttribute('aria-pressed', String(selected));
+    });
+    inspectorPanes.forEach((pane) => {
+      pane.hidden = pane.dataset.inspectorIdx !== String(idx);
+    });
+  };
+
+  findingOrbs.forEach((orb) => {
+    orb.addEventListener('click', () => selectFinding(orb.dataset.findingIdx));
+  });
+
+  sevFilters.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const filter = btn.dataset.sevFilter;
+      sevFilters.forEach((b) => b.classList.toggle('is-active', b === btn));
+      let firstVisible = null;
+      findingOrbs.forEach((orb) => {
+        const show = filter === 'all' || orb.dataset.sevBucket === filter;
+        orb.hidden = !show;
+        if (show && firstVisible === null) firstVisible = orb.dataset.findingIdx;
+      });
+      if (firstVisible !== null) {
+        if (findingEmpty) findingEmpty.hidden = true;
+        selectFinding(firstVisible);
+      } else {
+        inspectorPanes.forEach((p) => { p.hidden = true; });
+        if (findingEmpty) findingEmpty.hidden = false;
+      }
+    });
+  });
+
+  // AI advisory circular-pill tabs
+  const aiTabs = document.querySelectorAll('[data-ai-tab]');
+  const aiPanes = document.querySelectorAll('[data-ai-pane]');
+  aiTabs.forEach((tab) => {
+    tab.addEventListener('click', () => {
+      const target = tab.dataset.aiTab;
+      aiTabs.forEach((t) => {
+        const active = t === tab;
+        t.classList.toggle('is-active', active);
+        t.setAttribute('aria-selected', String(active));
+      });
+      aiPanes.forEach((pane) => {
+        pane.hidden = pane.dataset.aiPane !== target;
+      });
+    });
+  });
+
+  // Indicator wheel filter & safe copy
+  const iocOrbs = document.querySelectorAll('.ioc-orb[data-ioc-filter]');
+  const iocRows = document.querySelectorAll('.ioc-row[data-ioc-kind]');
+  const iocEmpty = document.getElementById('ioc-empty-filter');
+  iocOrbs.forEach((orb) => {
+    orb.addEventListener('click', () => {
+      const kind = orb.dataset.iocFilter;
+      iocOrbs.forEach((o) => o.classList.toggle('is-active', o === orb));
+      let visible = 0;
+      iocRows.forEach((row) => {
+        const show = kind === 'all' || row.dataset.iocKind === kind;
+        row.hidden = !show;
+        if (show) visible += 1;
+      });
+      if (iocEmpty) iocEmpty.hidden = visible > 0 || iocRows.length === 0;
+    });
+  });
+
+  document.querySelectorAll('.copy-btn[data-copy-text]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const text = btn.dataset.copyText || '';
+      try {
+        await navigator.clipboard.writeText(text);
+        const orig = btn.textContent;
+        btn.textContent = 'Copied';
+        setTimeout(() => { btn.textContent = orig; }, 1400);
+      } catch {
+        btn.textContent = 'Copy manually';
+      }
+    });
+  });
+
+  // Evidence tabs
+  const evTabs = document.querySelectorAll('[data-ev-tab]');
+  const evPanes = document.querySelectorAll('[data-ev-pane]');
+  evTabs.forEach((tab) => {
+    tab.addEventListener('click', () => {
+      const target = tab.dataset.evTab;
+      evTabs.forEach((t) => t.classList.toggle('is-active', t === tab));
+      evPanes.forEach((p) => { p.hidden = p.dataset.evPane !== target; });
+    });
+  });
+
+  // Circular analyst decision controls
+  const decisionOrbs = document.querySelectorAll('.decision-orb[data-choice]');
+  const decisionInput = document.getElementById('decision-input');
+  const decisionForm = document.getElementById('decision-form');
+  const decisionChip = document.getElementById('current-decision-chip');
+  const decisionFeedback = document.getElementById('decision-feedback');
+
+  decisionOrbs.forEach((orb) => {
+    orb.addEventListener('click', () => {
+      const choice = orb.dataset.choice;
+      if (decisionInput) decisionInput.value = choice;
+      decisionOrbs.forEach((o) => {
+        const selected = o === orb;
+        o.classList.toggle('is-selected', selected);
+        o.setAttribute('aria-checked', String(selected));
+      });
+    });
+  });
+
+  decisionForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const formData = new FormData(decisionForm);
+    const payload = Object.fromEntries(formData);
+    if (decisionFeedback) {
+      decisionFeedback.classList.remove('is-error');
+      decisionFeedback.textContent = 'Saving decision...';
+    }
+    try {
+      const res = await fetch('/api/investigations/{{ i.id }}/decision', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        if (decisionChip) decisionChip.textContent = `Current: ${data.decision || payload.decision}`;
+        if (decisionFeedback) decisionFeedback.textContent = `Decision saved: ${data.decision || payload.decision}`;
+      } else {
+        if (decisionFeedback) {
+          decisionFeedback.classList.add('is-error');
+          decisionFeedback.textContent = data.error || 'Could not save decision';
+        }
+      }
+    } catch {
+      if (decisionFeedback) {
+        decisionFeedback.classList.add('is-error');
+        decisionFeedback.textContent = 'Network error while saving decision';
+      }
+    }
+  });
+
+  // Live poll when background Ollama AI analysis is still pending
+  const aiCoreDial = document.getElementById('ai-core-dial');
+  const renderListPane = (paneId, items, emptyText) => {
+    const pane = document.getElementById(paneId);
+    if (!pane) return;
+    pane.textContent = '';
+    if (items && items.length) {
+      const ul = document.createElement('ul');
+      ul.className = 'ai-list';
+      items.forEach((item) => {
+        const li = document.createElement('li');
+        li.textContent = String(item);
+        ul.appendChild(li);
+      });
+      pane.appendChild(ul);
+    } else {
+      const p = document.createElement('p');
+      p.className = 'muted';
+      p.textContent = emptyText;
+      pane.appendChild(p);
+    }
+  };
+
+  if (aiCoreDial && aiCoreDial.dataset.aiStatus === 'pending') {
+    let attempts = 0;
+    const pollAi = async () => {
+      attempts += 1;
+      try {
+        const res = await fetch('/api/investigations/{{ i.id }}');
+        if (res.ok) {
+          const data = await res.json();
+          const ai = data.ai || {};
+          if (ai.status && ai.status !== 'pending') {
+            const available = ai.status === 'available';
+            const engine = ai.engine || ai.provider || 'local';
+            const techniques = ai.techniques || [];
+            const actions = ai.recommended_actions || [];
+            const alts = ai.legitimate_explanations || [];
+            const uncertainty = ai.uncertainty || [];
+            const evidence = ai.evidence || [];
+
+            aiCoreDial.dataset.aiStatus = ai.status;
+            aiCoreDial.classList.toggle('is-fallback', !available);
+            const podArc = document.getElementById('ai-pod-arc');
+            const podStatus = document.getElementById('ai-pod-status');
+            const podSub = document.getElementById('ai-pod-sub');
+            const stageChip = document.getElementById('ai-stage-chip');
+            const coreStatus = document.getElementById('ai-core-status');
+            const coreEngine = document.getElementById('ai-core-engine');
+            if (podArc) podArc.setAttribute('stroke-dashoffset', available ? '0' : '210');
+            if (podStatus) podStatus.textContent = available ? 'Online' : ai.status;
+            if (podSub) podSub.textContent = `${techniques.length} technique${techniques.length === 1 ? '' : 's'}`;
+            if (stageChip) {
+              stageChip.textContent = `${engine} · ${ai.status}`;
+              stageChip.className = `chip ${available ? 'ok' : 'off'}`;
+            }
+            if (coreStatus) coreStatus.textContent = ai.status;
+            if (coreEngine) coreEngine.textContent = engine;
+
+            const techBtn = document.getElementById('ai-tab-tech-btn');
+            const actBtn = document.getElementById('ai-tab-act-btn');
+            const altBtn = document.getElementById('ai-tab-alt-btn');
+            const uncBtn = document.getElementById('ai-tab-unc-btn');
+            if (techBtn) techBtn.textContent = `Techniques (${techniques.length})`;
+            if (actBtn) actBtn.textContent = `Actions (${actions.length})`;
+            if (altBtn) altBtn.textContent = `Alternatives (${alts.length})`;
+            if (uncBtn) uncBtn.textContent = `Uncertainty (${uncertainty.length})`;
+
+            const summaryPane = document.getElementById('ai-pane-summary');
+            if (summaryPane) {
+              summaryPane.textContent = '';
+              const p = document.createElement('p');
+              p.textContent = ai.summary || 'AI advisory unavailable; rule-based findings remain active.';
+              summaryPane.appendChild(p);
+              if (ai.risk_assessment) {
+                const assess = document.createElement('p');
+                assess.className = 'ai-assessment-note';
+                const strong = document.createElement('strong');
+                strong.textContent = 'Risk assessment: ';
+                assess.appendChild(strong);
+                assess.appendChild(document.createTextNode(ai.risk_assessment));
+                summaryPane.appendChild(assess);
+              }
+              if (evidence.length) {
+                const chips = document.createElement('div');
+                chips.className = 'evidence-chips';
+                evidence.forEach((ev) => {
+                  const span = document.createElement('span');
+                  span.className = 'evidence-chip';
+                  span.textContent = String(ev);
+                  chips.appendChild(span);
+                });
+                summaryPane.appendChild(chips);
+              }
+            }
+            renderListPane('ai-pane-techniques', techniques, 'No specific social engineering techniques listed.');
+            renderListPane('ai-pane-actions', actions, 'No automated recommendations returned; follow standard analyst playbook.');
+            renderListPane('ai-pane-alternatives', alts, 'No benign explanations recorded.');
+            renderListPane('ai-pane-uncertainty', uncertainty, 'No additional uncertainty notes reported.');
+            return;
+          }
+        }
+      } catch {
+        // Ignore transient poll errors and retry briefly.
+      }
+      if (attempts < 45) setTimeout(pollAi, 2000);
+    };
+    setTimeout(pollAi, 1500);
+  }
+})();
+</script>
+{% endblock %}
